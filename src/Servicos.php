@@ -3,23 +3,21 @@ declare(strict_types=1);
 
 namespace PercursoNfc;
 
-/**
- * Os 5 serviços que a Inven!RA precisa nesta fase.
- * O Provide activity fica para a próxima entrega.
- */
+use PercursoNfc\Registo\FabricasRegisto;
+
+// Serviços da Inven!RA + percurso (etiquetas e check-in).
+// A parte NFC/QR usa a Abstract Factory em src/Registo.
 class Servicos
 {
-    // Parâmetros de configuração que a Inven!RA recolhe
     public const PARAMETROS = [
         ['name' => 'codigo_percurso', 'type' => 'text/plain'],
         ['name' => 'pontos', 'type' => 'text/plain'],
         ['name' => 'ordem_sequencial', 'type' => 'boolean'],
         ['name' => 'tempo_limite_min', 'type' => 'integer'],
-        ['name' => 'permitir_qr', 'type' => 'boolean'],
+        ['name' => 'tecnologia', 'type' => 'text/plain'], // "nfc" ou "qr"
         ['name' => 'instrucoes', 'type' => 'text/plain'],
     ];
 
-    // Analytics disponíveis
     public const ANALYTICS = [
         'qualAnalytics' => [
             ['name' => 'sequencia_pontos', 'type' => 'URL'],
@@ -76,7 +74,11 @@ class Servicos
   <textarea id="pontos" name="pontos" rows="7" style="width:100%;font-family:monospace">{$pontosExemplo}</textarea><br><br>
 
   <label><input name="ordem_sequencial" type="checkbox" value="true" checked> Os pontos têm de ser visitados por ordem</label><br>
-  <label><input name="permitir_qr" type="checkbox" value="true" checked> Permitir leitura por código QR (alternativa ao NFC)</label><br><br>
+  <label for="tecnologia"><strong>Tecnologia de registo nos pontos</strong></label><br>
+  <select id="tecnologia" name="tecnologia">
+    <option value="nfc" selected>Etiquetas NFC</option>
+    <option value="qr">Códigos QR impressos</option>
+  </select><br><br>
 
   <label for="tempo_limite_min"><strong>Tempo limite (minutos)</strong></label><br>
   <input id="tempo_limite_min" name="tempo_limite_min" type="number" min="0" value="60"><br><br>
@@ -107,6 +109,109 @@ HTML);
         header('Content-Type: text/plain; charset=utf-8');
         echo $this->urlBase . '/percurso?activityID=' . rawurlencode($activityId);
         exit;
+    }
+
+    // POST /percurso — a Inven!RA envia isto quando um aluno entra na atividade
+    public function entrarNoPercurso(array $corpo): never
+    {
+        $activityId = $corpo['activityID'] ?? null;
+        $stdId = $corpo['Inven!RAstdID'] ?? null;
+        $params = $corpo['json_params'] ?? null;
+        if (!is_string($activityId) || $activityId === '' || $stdId === null || !is_array($params)) {
+            Http::erro(400, 'O corpo tem de ter activityID, Inven!RAstdID e json_params.');
+        }
+        $this->repo->guardarParams($activityId, (string) $stdId, $params);
+
+        $fabrica = FabricasRegisto::para($params, $this->urlBase);
+        $instr = htmlspecialchars((string) ($params['instrucoes'] ?? ''));
+        $suporte = $fabrica->tecnologia() === 'qr' ? 'o código QR' : 'a etiqueta NFC';
+        Http::html(
+            "<div style=\"font-family:Arial,sans-serif\">"
+            . "<h2>Percurso NFC</h2>"
+            . "<p>{$instr}</p>"
+            . "<p>Em cada ponto, leia {$suporte} com o telemóvel para registar a passagem.</p>"
+            . "</div>"
+        );
+    }
+
+    // GET /etiquetas — mostra ao professor o conteúdo a gravar em cada etiqueta/QR
+    public function etiquetas(?string $activityId): never
+    {
+        if ($activityId === null || trim($activityId) === '') {
+            Http::erro(400, 'Falta o parâmetro activityID.');
+        }
+        $params = $this->repo->lerParams($activityId);
+        $exemplo = $params === null;
+        $params ??= self::paramsExemplo();
+
+        $codificador = FabricasRegisto::para($params, $this->urlBase)->criarCodificador();
+
+        $linhas = '';
+        foreach (self::pontos($params) as $ponto) {
+            $id = (string) $ponto['id'];
+            $url = $codificador->conteudoDoPonto($activityId, $id);
+            $linhas .= '<tr><td>' . htmlspecialchars($id) . '</td><td>' . htmlspecialchars((string) ($ponto['nome'] ?? ''))
+                . '</td><td><code style="word-break:break-all">' . htmlspecialchars($url) . '</code></td></tr>';
+        }
+
+        $aviso = $exemplo ? '<p style="color:#a33">Ainda não chegaram parâmetros da Inven!RA para esta instância: a mostrar o percurso de exemplo.</p>' : '';
+        Http::html(
+            "<div style=\"font-family:Arial,sans-serif;max-width:900px\">"
+            . '<h2>Etiquetas do percurso · ' . htmlspecialchars($activityId) . '</h2>'
+            . '<p>Suporte: <strong>' . htmlspecialchars($codificador->suporte()) . '</strong></p>' . $aviso
+            . '<table border="1" cellpadding="6" style="border-collapse:collapse"><tr><th>Ponto</th><th>Nome</th><th>Conteúdo</th></tr>'
+            . $linhas . '</table></div>'
+        );
+    }
+
+    // GET /t/{activityID}/{ponto} — o aluno chega aqui ao ler a etiqueta/QR
+    public function checkIn(string $activityId, string $pontoId, array $query): never
+    {
+        $params = $this->repo->lerParams($activityId) ?? self::paramsExemplo();
+        $fabrica = FabricasRegisto::para($params, $this->urlBase);
+        $resultado = $fabrica->criarValidador()->validar($activityId, $pontoId, $query);
+
+        $this->repo->registarLeitura($activityId, $pontoId, $fabrica->tecnologia(), $resultado['valida']);
+
+        $ponto = null;
+        foreach (self::pontos($params) as $p) {
+            if ((string) $p['id'] === $pontoId) {
+                $ponto = $p;
+            }
+        }
+        $titulo = $resultado['valida'] ? 'Ponto registado ✓' : 'Leitura recusada';
+        $pergunta = ($resultado['valida'] && $ponto) ? '<p><strong>Pergunta:</strong> ' . htmlspecialchars((string) $ponto['pergunta']) . '</p>' : '';
+        Http::html(
+            "<div style=\"font-family:Arial,sans-serif\">"
+            . "<h2>{$titulo}</h2>"
+            . '<p>' . htmlspecialchars($resultado['motivo']) . '</p>'
+            . $pergunta . '</div>',
+            $resultado['valida'] ? 200 : 403
+        );
+    }
+
+    // dados de exemplo para quando ainda não há params guardados
+    private static function paramsExemplo(): array
+    {
+        return [
+            'codigo_percurso' => 'JARDIM-2026',
+            'tecnologia' => 'nfc',
+            'pontos' => [
+                ['id' => 'P1', 'nome' => 'Portão principal', 'pergunta' => 'Em que ano foi construído?'],
+                ['id' => 'P2', 'nome' => 'Jardim das aromáticas', 'pergunta' => 'Que planta tem flores roxas?'],
+                ['id' => 'P3', 'nome' => 'Miradouro', 'pergunta' => 'Quantas torres se veem?'],
+            ],
+        ];
+    }
+
+    // "pontos" pode vir como string JSON ou já como array
+    private static function pontos(array $params): array
+    {
+        $pontos = $params['pontos'] ?? [];
+        if (is_string($pontos)) {
+            $pontos = json_decode($pontos, true);
+        }
+        return is_array($pontos) ? array_values(array_filter($pontos, fn($p) => is_array($p) && isset($p['id']))) : [];
     }
 
     // GET /analytics-list — lista de analytics que recolhemos
@@ -190,7 +295,7 @@ HTML);
         );
     }
 
-    // GET /percurso — placeholder, o Provide activity vem depois
+    // GET /percurso — mensagem simples se alguém abrir o URL diretamente
     public function percursoEmConstrucao(?string $activityId): never
     {
         $act = htmlspecialchars((string) $activityId);
@@ -198,7 +303,7 @@ HTML);
             "<div style=\"font-family:Arial,sans-serif\">"
             . "<h2>Percurso NFC</h2>"
             . "<p>Atividade <strong>{$act}</strong> preparada.</p>"
-            . "<p>A página do aluno (serviço <em>Provide activity</em>) será disponibilizada numa fase posterior do projeto.</p>"
+            . "<p>A Inven!RA envia o aluno para aqui com um pedido POST (Provide activity).</p>"
             . "</div>"
         );
     }

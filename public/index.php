@@ -8,6 +8,14 @@ require __DIR__ . '/../src/Http.php';
 require __DIR__ . '/../src/Repositorio.php';
 require __DIR__ . '/../src/Servicos.php';
 
+// autoload para as classes em src/Registo/ (a Abstract Factory)
+spl_autoload_register(function (string $classe): void {
+    $prefixo = 'PercursoNfc\\Registo\\';
+    if (str_starts_with($classe, $prefixo)) {
+        require __DIR__ . '/../src/Registo/' . substr($classe, strlen($prefixo)) . '.php';
+    }
+});
+
 use PercursoNfc\Http;
 use PercursoNfc\Servicos;
 
@@ -23,27 +31,39 @@ $metodo  = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
 $servicos = new Servicos(Http::urlBase());
 
-// tabela de rotas — cada entrada tem [método esperado, função a chamar]
+// rota dinâmica para o check-in: /t/{activityID}/{ponto}
+if (preg_match('#^/t/([^/]+)/([^/]+)$#', $caminho, $m)) {
+    if ($metodo !== 'GET') {
+        header('Allow: GET');
+        Http::erro(405, 'Este serviço só aceita GET.');
+    }
+    $servicos->checkIn(rawurldecode($m[1]), rawurldecode($m[2]), $_GET);
+}
+
+// rotas fixas
 $rotas = [
-    '/'               => ['GET',  fn() => $servicos->inicio()],
-    '/config'         => ['GET',  fn() => $servicos->paginaConfiguracao()],
-    '/params'         => ['GET',  fn() => $servicos->listaParametros()],
-    '/deploy'         => ['GET',  fn() => $servicos->deploy($_GET['activityID'] ?? null)],
-    '/analytics-list' => ['GET',  fn() => $servicos->listaAnalytics()],
-    '/analytics'      => ['POST', fn() => $servicos->analytics(Http::corpoJson())],
-    '/analise'        => ['GET',  fn() => $servicos->analiseQualitativa($_GET['APAnID'] ?? null)],
-    '/percurso'       => ['GET',  fn() => $servicos->percursoEmConstrucao($_GET['activityID'] ?? null)],
+    '/'               => ['GET'  => fn() => $servicos->inicio()],
+    '/config'         => ['GET'  => fn() => $servicos->paginaConfiguracao()],
+    '/params'         => ['GET'  => fn() => $servicos->listaParametros()],
+    '/deploy'         => ['GET'  => fn() => $servicos->deploy($_GET['activityID'] ?? null)],
+    '/analytics-list' => ['GET'  => fn() => $servicos->listaAnalytics()],
+    '/analytics'      => ['POST' => fn() => $servicos->analytics(Http::corpoJson())],
+    '/analise'        => ['GET'  => fn() => $servicos->analiseQualitativa($_GET['APAnID'] ?? null)],
+    '/percurso'       => [
+        'POST' => fn() => $servicos->entrarNoPercurso(Http::corpoJson()),
+        'GET'  => fn() => $servicos->percursoEmConstrucao($_GET['activityID'] ?? null),
+    ],
+    '/etiquetas'      => ['GET'  => fn() => $servicos->etiquetas($_GET['activityID'] ?? null)],
 ];
 
 if (!isset($rotas[$caminho])) {
     Http::erro(404, 'Serviço inexistente: ' . $caminho);
 }
 
-[$metodoEsperado, $acao] = $rotas[$caminho];
-
-if ($metodo !== $metodoEsperado) {
-    header('Allow: ' . $metodoEsperado);
-    Http::erro(405, "Este serviço só aceita {$metodoEsperado}.");
+if (!isset($rotas[$caminho][$metodo])) {
+    $aceites = implode(', ', array_keys($rotas[$caminho]));
+    header('Allow: ' . $aceites);
+    Http::erro(405, "Este serviço só aceita {$aceites}.");
 }
 
-$acao();
+$rotas[$caminho][$metodo]();

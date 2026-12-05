@@ -2,3 +2,5 @@
 .vscode/
 *.swp
 data/instancias.json
+data/params.json
+data/leituras.json
