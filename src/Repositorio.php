@@ -4,19 +4,21 @@ declare(strict_types=1);
 namespace PercursoNfc;
 
 // Guarda tudo em ficheiros JSON na pasta data/.
-// Por agora: instâncias, params por aluno e leituras nos pontos.
+// Por agora: instâncias, params por aluno, leituras e inícios.
 // Os analytics ainda vêm do exemplo.json (TODO: calcular a partir das leituras).
 class Repositorio
 {
     private string $ficheiroInstancias;
     private string $ficheiroParams;
     private string $ficheiroLeituras;
+    private string $ficheiroInicios;
 
     public function __construct(private string $pastaDados)
     {
         $this->ficheiroInstancias = $pastaDados . '/instancias.json';
         $this->ficheiroParams = $pastaDados . '/params.json';
         $this->ficheiroLeituras = $pastaDados . '/leituras.json';
+        $this->ficheiroInicios = $pastaDados . '/inicios.json';
     }
 
     // Regista uma nova instância (ou devolve a existente se já existir)
@@ -43,15 +45,18 @@ class Repositorio
         $this->escreverJson($this->ficheiroParams, $todos);
     }
 
-    // Devolve os params mais recentes desta instância (são iguais para todos os alunos)
-    public function lerParams(string $activityId): ?array
+    // Devolve os params desta instância (do aluno se vier stdId, senão os mais recentes)
+    public function lerParams(string $activityId, ?string $stdId = null): ?array
     {
         $porAluno = $this->lerJson($this->ficheiroParams, [])[$activityId] ?? [];
+        if ($stdId !== null && isset($porAluno[$stdId])) {
+            return $porAluno[$stdId];
+        }
         return $porAluno ? end($porAluno) : null;
     }
 
     // Grava cada leitura (válida ou não) — vamos precisar disto para os analytics
-    public function registarLeitura(string $activityId, string $pontoId, string $tecnologia, bool $valida): void
+    public function registarLeitura(string $activityId, string $pontoId, string $tecnologia, bool $valida, ?string $stdId = null): void
     {
         $leituras = $this->lerJson($this->ficheiroLeituras, []);
         $leituras[] = [
@@ -59,9 +64,42 @@ class Repositorio
             'ponto' => $pontoId,
             'tecnologia' => $tecnologia,
             'valida' => $valida,
+            'stdId' => $stdId,
             'em' => date(DATE_ATOM),
         ];
         $this->escreverJson($this->ficheiroLeituras, $leituras);
+    }
+
+    // Regista a hora de início do aluno numa atividade
+    public function registarInicio(string $activityId, string $stdId): void
+    {
+        $inicios = $this->lerJson($this->ficheiroInicios, []);
+        if (!isset($inicios[$activityId][$stdId])) {
+            $inicios[$activityId][$stdId] = date(DATE_ATOM);
+            $this->escreverJson($this->ficheiroInicios, $inicios);
+        }
+    }
+
+    // Quando é que este aluno começou? null se não houver registo
+    public function inicioDoAluno(string $activityId, string $stdId): ?string
+    {
+        return $this->lerJson($this->ficheiroInicios, [])[$activityId][$stdId] ?? null;
+    }
+
+    // Pontos já validados por este aluno, sem repetições, pela ordem da primeira leitura
+    public function leiturasValidasDoAluno(string $activityId, string $stdId): array
+    {
+        $todas = $this->lerJson($this->ficheiroLeituras, []);
+        $pontos = [];
+        foreach ($todas as $l) {
+            if (($l['activityID'] ?? '') === $activityId
+                && ($l['stdId'] ?? '') === $stdId
+                && !empty($l['valida'])
+            ) {
+                $pontos[] = $l['ponto'];
+            }
+        }
+        return array_values(array_unique($pontos));
     }
 
     // Carrega os dados de exemplo (3 alunos fictícios)

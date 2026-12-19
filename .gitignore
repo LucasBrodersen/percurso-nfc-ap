@@ -4,3 +4,5 @@
 data/instancias.json
 data/params.json
 data/leituras.json
+data/inicios.json
+.claude/

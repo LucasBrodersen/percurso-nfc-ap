@@ -58,6 +58,24 @@ src/Registo/
 
 O segredo para as assinaturas vem de `AP_SEGREDO` (env var). Em dev usa um valor fixo.
 
+## Padrão de estrutura: Decorator
+
+O check-in original só fazia a validação base (NFC ou QR). Mas o formador pode configurar regras extra — visitar os pontos por ordem, ter um tempo limite, etc. Cada regra é um **Decorator** que embrulha o validador base e acrescenta a sua verificação antes de delegar.
+
+A interface é a mesma `ValidadorLeitura` da Abstract Factory: `validar($activityId, $pontoId, $query)` → `['valida' => bool, 'motivo' => string]`. Os decorators recebem o validador interior no construtor e só chamam `parent::validar()` se a sua condição passar.
+
+O `MontadorValidador` lê os params da atividade e monta a cadeia — se `ordem_sequencial` estiver ativo, embrulha com `ValidadorOrdem`; se `tempo_limite_min > 0`, embrulha com `ValidadorTempoLimite`. Os decorators precisam de saber quem é o aluno, o que vem do cookie `percurso_std` (definido no Provide activity).
+
+```
+src/Validacao/
+  ValidadorDecorator.php     classe abstrata, delega ao interior
+  ValidadorOrdem.php         verifica se o ponto é o próximo da sequência
+  ValidadorTempoLimite.php   verifica se o aluno ainda está dentro do tempo
+  MontadorValidador.php      monta a cadeia a partir dos params
+```
+
+Para adicionar outra regra (ex: limite de tentativas por ponto) basta criar mais um decorator e adicioná-lo ao montador.
+
 ## Como correr
 
 ```bash
@@ -92,6 +110,7 @@ Dockerfile com PHP 8.3 + Apache. No Render: New > Web Service > Docker. A porta 
 public/index.php        router
 src/Servicos.php        lógica dos serviços
 src/Registo/            Abstract Factory (NFC/QR)
+src/Validacao/          Decorator (ordem, tempo limite)
 src/Http.php            respostas HTTP e CORS
 src/Repositorio.php     persistência em JSON
 data/exemplo.json       dados de teste (3 alunos)

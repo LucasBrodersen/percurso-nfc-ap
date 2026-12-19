@@ -8,11 +8,17 @@ require __DIR__ . '/../src/Http.php';
 require __DIR__ . '/../src/Repositorio.php';
 require __DIR__ . '/../src/Servicos.php';
 
-// autoload para as classes em src/Registo/ (a Abstract Factory)
+// autoload para as classes em src/Registo/ e src/Validacao/
 spl_autoload_register(function (string $classe): void {
-    $prefixo = 'PercursoNfc\\Registo\\';
-    if (str_starts_with($classe, $prefixo)) {
-        require __DIR__ . '/../src/Registo/' . substr($classe, strlen($prefixo)) . '.php';
+    $mapa = [
+        'PercursoNfc\\Registo\\'   => __DIR__ . '/../src/Registo/',
+        'PercursoNfc\\Validacao\\' => __DIR__ . '/../src/Validacao/',
+    ];
+    foreach ($mapa as $prefixo => $pasta) {
+        if (str_starts_with($classe, $prefixo)) {
+            require $pasta . substr($classe, strlen($prefixo)) . '.php';
+            return;
+        }
     }
 });
 

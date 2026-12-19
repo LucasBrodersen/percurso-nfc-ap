@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace PercursoNfc;
 
 use PercursoNfc\Registo\FabricasRegisto;
+use PercursoNfc\Validacao\MontadorValidador;
 
 // Serviços da Inven!RA + percurso (etiquetas e check-in).
 // A parte NFC/QR usa a Abstract Factory em src/Registo.
@@ -121,6 +122,14 @@ HTML);
             Http::erro(400, 'O corpo tem de ter activityID, Inven!RAstdID e json_params.');
         }
         $this->repo->guardarParams($activityId, (string) $stdId, $params);
+        $this->repo->registarInicio($activityId, (string) $stdId);
+
+        setcookie('percurso_std', (string) $stdId, [
+            'path'     => '/',
+            'httponly'  => true,
+            'samesite' => 'Lax',
+            'secure'   => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
+        ]);
 
         $fabrica = FabricasRegisto::para($params, $this->urlBase);
         $instr = htmlspecialchars((string) ($params['instrucoes'] ?? ''));
@@ -167,11 +176,16 @@ HTML);
     // GET /t/{activityID}/{ponto} — o aluno chega aqui ao ler a etiqueta/QR
     public function checkIn(string $activityId, string $pontoId, array $query): never
     {
-        $params = $this->repo->lerParams($activityId) ?? self::paramsExemplo();
+        $stdId = $_COOKIE['percurso_std'] ?? null;
+        $params = $this->repo->lerParams($activityId, $stdId) ?? self::paramsExemplo();
         $fabrica = FabricasRegisto::para($params, $this->urlBase);
-        $resultado = $fabrica->criarValidador()->validar($activityId, $pontoId, $query);
 
-        $this->repo->registarLeitura($activityId, $pontoId, $fabrica->tecnologia(), $resultado['valida']);
+        $validador = MontadorValidador::montar(
+            $fabrica->criarValidador(), $params, $this->repo, $stdId
+        );
+        $resultado = $validador->validar($activityId, $pontoId, $query);
+
+        $this->repo->registarLeitura($activityId, $pontoId, $fabrica->tecnologia(), $resultado['valida'], $stdId);
 
         $ponto = null;
         foreach (self::pontos($params) as $p) {
